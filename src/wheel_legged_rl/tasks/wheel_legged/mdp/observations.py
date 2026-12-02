@@ -18,7 +18,7 @@ from isaaclab.utils.noise import NoiseCfg
 
 from wheel_legged_rl.models import CRITIC_OBS_DIM, OBS_DIM
 
-from .rewards import leg_length
+from .rewards import body_virtual_leg_kinematics, leg_length
 
 if TYPE_CHECKING:
     from isaaclab.assets import Articulation
@@ -143,6 +143,10 @@ def critic_obs(
     hip_asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),  # noqa: B008
     passive_knee_asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),  # noqa: B008
     joint_vel_asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),  # noqa: B008
+    wheel_asset_cfg: SceneEntityCfg | None = None,
+    hip_ref_pos_b: tuple[tuple[float, float, float], tuple[float, float, float]] | None = None,
+    forward_axis_idx: int = 1,
+    height_scanner_cfg: SceneEntityCfg | None = None,
 ) -> torch.Tensor:
     """Compute 144D privileged critic observation ``c_t`` for value network V_psi.
 
@@ -155,7 +159,7 @@ def critic_obs(
         - ``46:52`` (6D): 6 actuated applied joint torques.
         - ``52:56`` (4D): 4 passive knee joint positions relative to default.
         - ``56:60`` (4D): 4 passive knee joint velocities.
-        - ``60:62`` (2D): Left and right virtual leg lengths ``L0(q_hip)``.
+        - ``60:62`` (2D): Left and right virtual leg lengths ``L0``.
         - ``62:65`` (3D): Base root position in world frame.
         - ``65:67`` (2D): Left and right leg-length tracking errors ``h^cmd - L0``.
         - ``67:144`` (77D): Terrain height scan features (11 x 7 grid; zeros on flat plane).
@@ -163,9 +167,16 @@ def critic_obs(
     Args:
         env: Active manager-based RL environment.
         command_name: Name of the command term providing velocity and leg-length targets.
-        hip_asset_cfg: SceneEntityCfg selecting the 4 active hip joints.
-        passive_knee_asset_cfg: SceneEntityCfg selecting the 4 passive knee joints.
+        hip_asset_cfg: SceneEntityCfg selecting the 4 active hip/leg-drive joints.
+        passive_knee_asset_cfg: SceneEntityCfg selecting 4 passive knee/follower joints.
         joint_vel_asset_cfg: SceneEntityCfg selecting all 6 actuated joints.
+        wheel_asset_cfg: Optional SceneEntityCfg selecting the 2 wheel bodies for
+            geometry-agnostic virtual leg length computation.
+        hip_ref_pos_b: Optional pair of base-frame hip pivot coordinates [m] paired with
+            ``wheel_asset_cfg``.
+        forward_axis_idx: Body-frame forward axis index used with ``wheel_asset_cfg``.
+        height_scanner_cfg: Optional SceneEntityCfg selecting the 11 x 7 terrain height
+            ray caster sensor.
 
     Returns:
         Privileged critic observation tensor of shape ``(num_envs, 144)``.
@@ -194,13 +205,28 @@ def critic_obs(
     knee_pos = asset.data.joint_pos.torch[:, knee_ids] - asset.data.default_joint_pos.torch[:, knee_ids]
     knee_vel = asset.data.joint_vel.torch[:, knee_ids]
 
-    hip_abs_pos = asset.data.joint_pos.torch[:, hip_asset_cfg.joint_ids]
-    l0 = leg_length(hip_abs_pos)
+    if wheel_asset_cfg is not None and hip_ref_pos_b is not None:
+        l0, _ = body_virtual_leg_kinematics(
+            env,
+            wheel_asset_cfg=wheel_asset_cfg,
+            hip_ref_pos_b=hip_ref_pos_b,
+            forward_axis_idx=forward_axis_idx,
+        )
+    else:
+        hip_abs_pos = asset.data.joint_pos.torch[:, hip_asset_cfg.joint_ids]
+        l0 = leg_length(hip_abs_pos)
     h_cmd = o_t[:, 8:9]
     l0_error = h_cmd - l0
 
     root_pos = asset.data.root_pos_w.torch[:, :3]
-    height_scan = torch.zeros(env.num_envs, HEIGHT_SCAN_DIM, device=env.device, dtype=base_lin_vel.dtype)
+    sensors = getattr(env.scene, "sensors", None)
+    if height_scanner_cfg is not None and sensors and height_scanner_cfg.name in sensors:
+        scanner = sensors[height_scanner_cfg.name]
+        hit_z = torch.nan_to_num(scanner.data.ray_hits_w.torch[..., 2], nan=0.0, posinf=0.0, neginf=0.0)
+        sensor_z = scanner.data.pos_w.torch[:, 2:3]
+        height_scan = torch.clamp(sensor_z - hit_z - 0.165, min=-1.0, max=1.0)
+    else:
+        height_scan = torch.zeros(env.num_envs, HEIGHT_SCAN_DIM, device=env.device, dtype=base_lin_vel.dtype)
 
     priv_obs = torch.cat(
         (

@@ -8,3 +8,8 @@
 from isaaclab.utils.module import lazy_export
 
 lazy_export()
+
+from .actions import (  # noqa: E402
+    DelayedJointPositionActionCfg,
+    DelayedJointVelocityActionCfg,
+)
