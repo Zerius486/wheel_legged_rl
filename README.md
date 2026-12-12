@@ -70,3 +70,7 @@ $$
 
 $`e_v = v_x^{\mathrm{cmd}} - v_x^b\cos\theta`$，$`e_\psi = \dot\psi^{\mathrm{cmd}} - \omega_{b,z}`$，$`e_L = L_0^{\mathrm{cmd}} - L_0(\mathbf{q}_{\mathrm{hip}})`$ 经
 $`L_0 = \sqrt{l_1^2+l_2^2-2l_1l_2\cos\theta}`$ 由髋角算出。实现见 `mdp/rewards.py`，机构常数取自 `docs/robot_params.md`。
+
+## 参考资料
+
+项目参考的开源轮腿强化学习仓库与相关文献见 [Reference/README.md](Reference/README.md)。
